@@ -1,40 +1,25 @@
 # Grounded
 
-OpenPak's Grounded Server (stub).
+Documentation and protocol reference for **Grounded** (Nintendo Switch, `01006F301AE9C000`).
 
 | | |
 | --- | --- |
 | Game | Grounded |
-| Network | Nintendo Switch |
+| Network | Nintendo Switch (+ Cross-Platform Play via Xbox Live) |
 | Title ID | `01006F301AE9C000` |
-| Engine | Unreal Engine 4 (4.26+, project `Maine`) |
+| Engine | Unreal Engine 4 (`Maine`) |
 | Licence | AGPL-3.0-only |
 
-## What it serves
+## Where Grounded's online services run
 
-Grounded on Switch plays online through Xbox Live auth plus a PlayFab Party
-relay — there is no NEX gameplay server (see [Protocol](docs/protocol.md)):
+Grounded on Switch does not require a standalone custom game server (`groundedd` in this repository is kept only as a historical stub). Its live online stack runs across three shared OpenPak services (see [Protocol](docs/protocol.md)):
 
-| Host | What | Served by |
+| Host / Protocol | What | Served by |
 | --- | --- | --- |
-| `*.xboxlive.com` | XAL/XSTS auth, matchmaking, session directory, invites, presence | this repo (`groundedd`) — stub, returns 501 until the pieces in [Xbox gate](docs/xbox-gate.md) exist |
-| PlayFab Party 1.8.5 relay | DTLS relay + voice/chat transport (`Party.nro`) | [`playfab`](https://github.com/openpak/playfab) relay, once it serves this title |
-
-## Run
-
-```sh
-go run ./cmd/groundedd
-```
-
-| Variable | Meaning |
-| --- | --- |
-| `GROUNDED_ADDR` | stub API listen address (default `:23580`) |
-| `GROUNDED_HEALTH_ADDR` | `GET /healthz` listen address (default `:23581`) |
-| `GROUNDED_PARTY_RELAY_URL` | PlayFab Party relay upstream (unset: relay stubbed) |
-| `GROUNDED_PLAYFAB_TITLE` | PlayFab TitleId (outstanding — see docs) |
-| `GROUNDED_SCID` | Xbox Service Configuration ID (outstanding) |
-| `NX_INTERNAL_URL` | nx-baas internal API (default `http://127.0.0.1:20070`) |
-| `NX_INTERNAL_KEY` | its `X-Internal-Key` (`OPENPAK_INTERNAL_KEY` is a fallback) |
+| `g46d0ae00-lp1.s.n.srv.nintendo.net` | Nintendo NEX (`0x46D0AE00`, `MatchmakeExtension` sessions for Switch-only mode) | [`switch-nex`](https://github.com/openpak/switch-nex) (`grounded`, port base `23240`) |
+| `db8c6.playfabapi.com` + PlayFab Party 1.8.5 DTLS/XRNM/Cofa relay | PlayFab auth (`DB8C6`), profiles, friends, Xbox account linking, CloudScript Revision 80 rooms (`CreateGameRoom` / `UpdateGameRoom` / `GetUserGameRooms` / `DestroyGameRoom`), QoS beacon & gameplay/VOIP relay | [`playfab`](https://github.com/openpak/playfab) (forwarded by [`nx-baas`](https://github.com/openpak/nx-baas)) |
+| `*.xboxlive.com` (`sisu`, `xsts`, `sessiondirectory`, `rta`, `social`, `userpresence`, `profile`) | Cross-Platform Play XAL/XSAPI auth (`ClientId=000000004027A245`, `TitleId=2105342780`, `SCID=00000000-0000-0000-0000-00007D7CFB3C`, `Sandbox=RETAIL`), MPSD `GameSession01`, RTA, friends & presence | [`xbl`](https://github.com/openpak/xbl) |
+| `as-maine-sharedsave-prod.azurewebsites.net`, `as-maine-playground-prod.azurewebsites.net` | Shared Worlds & Playgrounds UGC cloud storage (Crossplay ON only) | Not yet hosted on OpenPak (standard co-op worlds work in both Switch-only and Crossplay modes) |
 
 ## Docs
 

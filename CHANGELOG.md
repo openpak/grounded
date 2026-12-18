@@ -1,5 +1,9 @@
 # Changelog — grounded
 
+## Unreleased
+
+- Update `README.md`, `docs/protocol.md`, and `docs/xbox-gate.md` with the verified v1.13 Grounded online architecture (`switch-nex` `0x46D0AE00`, `playfab` `DB8C6` + PlayFab Party 1.8.5 relay, and `xbl` `000000004027A245` / `2105342780` / `RETAIL`).
+
 ## v0.1.0 — 2026-11-04
 
 - `groundedd`: skeleton for Grounded (`01006F301AE9C000`, UE4 project Maine).

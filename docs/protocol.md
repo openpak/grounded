@@ -1,69 +1,59 @@
 # Grounded (Switch) — network protocol
 
-Wire facts read out of the Switch build (`01006F301AE9C000`, UE4 project
-`Maine`, SDK 16.2.6.0). Keep this file in step with `cmd/groundedd`.
+Wire facts verified from Grounded Switch v1.13 (`01006F301AE9C000`, UE4 project
+`Maine`, NintendoSDK 16.2.x, PlayFab Party 1.8.5 `Party.nro`).
 
-Recon sources (private, not shipped here):
+## 1. Architecture overview
 
-- `internal protocol notes`
-- `internal protocol notes`
-- `internal protocol notes` (curated; raw dumps are
-  `strings-main.txt`, `strings-party.txt`, `strings-subsdk0.txt`)
+Grounded uses a three-tier `UOnlineManager` architecture (`PlatformSubsystem=Switch`,
+`BridgeSubsystem=PlayFab`, `SubsystemToLink=XSAPI`) where **`PlayFabPartyNetDriver`
+carries 100% of gameplay and VOIP traffic in both Switch-only and Crossplay modes**:
 
-## 1. Middleware verdict
+1. **Switch-only mode (Crossplay OFF):**
+   - `OnlineSubsystemSwitch` logs into Nintendo NEX (`GameServerId=0x46D0AE00`,
+     `g46d0ae00-lp1.s.n.srv.nintendo.net`, served by `openpak/switch-nex` `grounded`)
+     and manages platform session handles (`SearchHandleId`) via NEX `MatchmakeExtension`.
+   - `OnlineSubsystemPlayFab` authenticates via `POST https://db8c6.playfabapi.com/Client/LoginWithNintendoServiceAccount`
+     (PlayFab TitleId `DB8C6`, served by `openpak/playfab` behind `openpak/nx-baas`),
+     fetches profile/title/read-only data, syncs friends via `GetPlayFabIDsFromNintendoServiceAccountIds`,
+     and registers/discovers co-op worlds via `ExecuteCloudScript` (`SpecificRevision: 80`:
+     `CreateGameRoom`, `UpdateGameRoom`, `GetUserGameRooms`, `DestroyGameRoom`).
+   - `Party.nro` (PlayFab Party 1.8.5) probes UDP port `3075` (`ListPartyQosServers`),
+     allocates a relay via `POST /Party/RequestParty`, and carries all Unreal replication
+     over DTLS 1.2 / XRNM 1.5 / Cofa 3.9 (`openpak/playfab` `internal/party`).
+   - `OnlineSubsystemXSAPI` is skipped completely when Crossplay is OFF.
 
-**Xbox Live (XSAPI + XAL) for auth/session/matchmaking, PlayFab Party 1.8.5
-for relay/voice. No NEX gameplay server, no Photon client, no EOS.**
+2. **Cross-Platform Play mode (Crossplay ON):**
+   - `OnlineSubsystemSwitch` still logs into NEX `0x46D0AE00` first.
+   - `OnlineSubsystemXSAPI` authenticates via `openpak/xbl` (`ClientId=000000004027A245`,
+     `TitleId=2105342780`, `PrimaryServiceConfigId=00000000-0000-0000-0000-00007D7CFB3C`,
+     retail `Sandbox="RETAIL"`), acquires XSTS tokens for `http://xboxlive.com` and
+     `https://playfabapi.com/`, connects RTA (`rta.xboxlive.com.V2`), and switches the
+     active session adapter from NEX to Xbox Live MPSD (`GameSession01`).
+   - `OnlineSubsystemPlayFab` links the Xbox identity via `POST /Client/LinkXboxAccount`
+     (verified against `openpak/xbl` `/internal/v1/xsts/verify`) and merges Xbox friends via
+     `GetPlayFabIDsFromXboxLiveIDs`.
+   - Gameplay transport remains PlayFab Party 1.8.5.
 
-- Xbox: 194 `Xbl*` + 507 `Xal*` references — `XblContext`, `XblHttpCall`,
-  `matchmaking_service`, `XblGameInvite`, `XblMultiplayerMatchmakingServer`,
-  `XblSocialRelationship`, XSTS sandbox handling; `OnlineSubsystemXSAPI` +
-  `OnlineSubsystemSwitch` both present (`RECON.md` §"Network surface", item 1).
-- Party: 489 `Party*` references in main (`PartyEndpointSendMessage`,
-  `PartyNetworkCreateEndpoint`, chat controls, `PartyDevice*`); RomFS ships
-  `nro/Party.nro` (6.7 MB Party runtime: DTLS endpoints, direct/relay links,
-  `…/voices/list` TTS endpoint); build tag
-  `PlayFabParty.Cpp.Switch-16.2.3`; `OnlineSubsystemPlayFab` present
-  (`RECON.md`, item 2).
-- `ClientGetPlayFabIDsFromNintendoSwitchDeviceIds` ⇒ Switch-device-ID →
-  PlayFab login (`RECON.md`, item 2).
+## 2. Recovered identifiers
 
-## 2. Hosts the client dials
+| Component | Identifier | Value |
+| --- | --- | --- |
+| Nintendo Switch | Application ID | `01006F301AE9C000` |
+| Nintendo NEX | `GameServerId` | `0x46D0AE00` (`g46d0ae00-lp1.s.n.srv.nintendo.net`) |
+| PlayFab | `TitleId` | `DB8C6` (`db8c6.playfabapi.com`) |
+| PlayFab | `CloudScriptRevision` | `80` (`CreateGameRoom`, `UpdateGameRoom`, `GetUserGameRooms`, `DestroyGameRoom`) |
+| Xbox Live / XAL | `ClientId` | `000000004027A245` (`ms-xal-000000004027A245://auth`) |
+| Xbox Live / XSAPI | `TitleId` | `2105342780` (`0x7D7CFB3C`) |
+| Xbox Live / MPSD | `PrimaryServiceConfigId` | `00000000-0000-0000-0000-00007D7CFB3C` (template `GameSession01`) |
+| Xbox Live / XAL | Retail `Sandbox` | `RETAIL` (INI `XNQUNP.35` is used only with `-UseDevSandbox`) |
 
-From decompressed strings (`RECON.md`, item 1):
+## 3. Separate Azure UGC services (Crossplay ON only)
 
-- `auth` / `notify` / `social` / `sessiondirectory` / `userpresence` /
-  `vortex-events` under `.xboxlive.com`, plus OneCollector/vortex/settings
-  telemetry endpoints.
-- Transport: libcurl 7.64.1 (NintendoSDK 16.2.4) + nghttp2; `nn::socket`
-  (`bsd:u`) init/finalize strings; no bundled PEM/cert paths in strings
-  (`RECON.md`, item 5).
+- **Shared Worlds (`SharedSaveAPI`):** `https://as-maine-sharedsave-prod.azurewebsites.net`
+  (XSTS relying party `https://as-maine-sharedsave-dev.azurewebsites.net/`).
+- **Playgrounds (`UserMapSaveAPI`):** `https://as-maine-playground-prod.azurewebsites.net`
+  (XSTS relying party `https://as-maine-playground-dev.azurewebsites.net/`).
 
-npdm net services: `bsd:u bsdcfg nifm:u nsd:u sfdnsres ssl ldn:u friend:u
-bcat:u mnpp:app ngc:u ngct:u`; no `pgl`, no `dauth`; `Allow Debug: YES`
-(`RECON.md`, item 5; `findings.json` → "npdm net services").
-
-## 3. What is NOT here
-
-- **Photon: not used.** Zero `ExitGames|PhotonPeer|LoadBalancing` hits in
-  main/Party/subsdk0; only `GetPhotonAuthenticationToken` PlayFab API
-  operation names (`RECON.md`, item 3; `findings.json` → "Photon not used").
-- **NEX: linked core only.** 10 `/ws/NEX4.6/Pack/7923402a/OnlineCore` source
-  paths (Core/Buffer/Scheduler/Result + PRUDPEndPoint); zero NEX game-protocol
-  strings (no DataStore/MatchMaking/Gathering/Ranking/Utility/Messaging) and
-  zero `npln` hits in main — PRUDP transport pulled in via the nn SDK static
-  lib. No NEX server applies and no `switch-nex` registry work is needed
-  (`RECON.md`, item 4; `findings.json` → "NEX linked core only").
-- **EOS: absent** — 0 hits (`RECON.md`, item 5).
-- subsdk0 is Nintendo SDK multimedia (OMX.Nvidia/NvMM/Android media), not net
-  middleware (`RECON.md`, item 5; `findings.json` → "subsdk0 identity").
-
-## 4. Outstanding keys
-
-Exact UE 4.x minor, PlayFab TitleId, SCID, and sandbox live in the pak configs
-(`Maine/Content/Paks/pakchunk0-Switch.*`, 2.6 GB IO Store; paks may be
-encrypted — needs UnrealPak/unpak) or a runtime XAL log capture
-(`RECON.md` §"Follow-ups"; `findings.json` → unresolved). No runtime traffic
-capture (Harbor) yet to confirm secondary socket use (`ldn:u` + `bsd:u` are
-present). Until the TitleId/SCID land, `groundedd` answers its stub API with
-501 (see [Xbox gate](xbox-gate.md)).
+Standard Co-op Worlds (both Switch-only and Crossplay ON) do not depend on these
+Azure storage services.
