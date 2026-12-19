@@ -48,12 +48,18 @@ carries 100% of gameplay and VOIP traffic in both Switch-only and Crossplay mode
 | Xbox Live / MPSD | `PrimaryServiceConfigId` | `00000000-0000-0000-0000-00007D7CFB3C` (template `GameSession01`) |
 | Xbox Live / XAL | Retail `Sandbox` | `RETAIL` (INI `XNQUNP.35` is used only with `-UseDevSandbox`) |
 
-## 3. Separate Azure UGC services (Crossplay ON only)
+## 3. Shared Worlds & Community Playgrounds (`groundedd`)
+
+Both UGC cloud services are served by `groundedd` (`:23580`, forwarded by `openpak/nx-baas`) and authenticate callers via `Authorization: XBL3.0 x=<uhs>;<token>` verified against `openpak/xbl` `POST /internal/v1/xsts/verify` (returning HTTP `440` on expired/invalid tokens so the client silently renews its XSTS token and retries):
 
 - **Shared Worlds (`SharedSaveAPI`):** `https://as-maine-sharedsave-prod.azurewebsites.net`
   (XSTS relying party `https://as-maine-sharedsave-dev.azurewebsites.net/`).
-- **Playgrounds (`UserMapSaveAPI`):** `https://as-maine-playground-prod.azurewebsites.net`
+  - Endpoints: `GET /config` (`apiVersion: "1.0.0.0"`, `apiStatus: 0`), `GET /token`, `GET /users`, `GET/POST/DELETE /saves`, `DELETE /saves/owned`, `POST /saves/start` (exclusive host lock with heartbeat TTL), `POST /saves/heartbeat`, `POST /saves/stop`, `POST/DELETE /saves/users`, `DELETE /saves/users/self`, `POST /storage` (multipart upload), `GET /storage/headers`, `GET /storage/saves?ids=`, `GET /storage/save?id=`, `DELETE /storage?id=`.
+- **Community Playgrounds (`UserMapSaveAPI`):** `https://as-maine-playground-prod.azurewebsites.net`
   (XSTS relying party `https://as-maine-playground-dev.azurewebsites.net/`).
+  - Endpoints (matched case-insensitively): `GET /config`, `GET /Token`, `GET/POST /Playgrounds`, `PATCH/DELETE /playgrounds?playgroundId=`, `DELETE /Saves/owned`, `GET /playgrounds/versions?codes=`, `GET /playgrounds/search?type=&count=&page=[&genre=&playerCount=&name=]`, `POST /playgrounds/report`, `POST/DELETE /playgrounds/vote`, `POST /storage`, `GET /storage/headers`, `GET /storage/saves?ids=`, `GET /storage?code=` (increments `downloads`), `DELETE /storage?id=`.
 
-Standard Co-op Worlds (both Switch-only and Crossplay ON) do not depend on these
-Azure storage services.
+Wire quirks handled by `groundedd`:
+- **No external blob storage / SAS URLs:** uploads go directly to `POST /storage` as `multipart/form-data`, and downloads embed raw file bytes inside JSON as Node.js `Buffer` integer arrays (`{"type":"Buffer","data":[83,65,86,...]}`), not base64.
+- **Multipart filename truncation quirk:** Grounded's UE4 client truncates the multipart `filename="..."` parameter to 1 character; `groundedd` reads every file's actual name from `part.FormName()` (`SaveGameHeaderData.savheader`, `World.sav`, `SaveGameScreenshot.jpg`/`.png`).
+- **Header-only vs full responses:** `GET /storage/headers` and `GET /playgrounds/search` return only `.savheader` + screenshot files (omitting `World.sav`), while full download endpoints return all files in the container.

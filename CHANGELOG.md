@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Update `README.md`, `docs/protocol.md`, and `docs/xbox-gate.md` with the verified v1.13 Grounded online architecture (`switch-nex` `0x46D0AE00`, `playfab` `DB8C6` + PlayFab Party 1.8.5 relay, and `xbl` `000000004027A245` / `2105342780` / `RETAIL`).
+- Implement full `groundedd` server for Grounded's Shared Worlds (`SharedSaveAPI`, `as-maine-sharedsave-prod.azurewebsites.net`) and Community Playgrounds (`UserMapSaveAPI`, `as-maine-playground-prod.azurewebsites.net`) with PostgreSQL metadata, atomic local blob storage, `openpak/xbl` XSTS verification (`440` silent-renewal support), Node.js `Buffer` JSON integer-array serialization, multipart `part.FormName()` handling, exclusive host locking with heartbeat TTL, account erasure (`DELETE /internal/accounts/{id}/data`), and GHCR `:latest` release workflow.
+- Update `README.md`, `docs/protocol.md`, and `docs/xbox-gate.md` with the verified v1.13 Grounded online architecture (`switch-nex` `0x46D0AE00`, `playfab` `DB8C6` + PlayFab Party 1.8.5 relay, `xbl` `000000004027A245` / `2105342780` / `RETAIL`, and `groundedd`).
 
 ## v0.1.0 — 2026-11-04
 
