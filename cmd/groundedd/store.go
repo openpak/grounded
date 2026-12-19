@@ -1034,7 +1034,7 @@ func (s *pgStore) TouchSharedSaveStorage(ctx context.Context, saveID string) err
 // ---------- Playgrounds (PG) ----------
 
 const playgroundSelectCols = `
-	p.id, p.owner_user_id, u.name, p.name, p.description, p.code, p.genre, p.player_count,
+	p.id, p.owner_user_id, u.name AS author_name, p.name, p.description, p.code, p.genre, p.player_count,
 	p.hidden, p.version, p.theme, p.downloads, p.has_storage, p.created_at, p.updated_at,
 	COALESCE((SELECT COUNT(*) FROM playground_votes v WHERE v.playground_id = p.id AND v.score = 1), 0) AS upvotes,
 	COALESCE((SELECT COUNT(*) FROM playground_votes v WHERE v.playground_id = p.id AND v.score = -1), 0) AS downvotes,
@@ -1305,21 +1305,23 @@ func (s *pgStore) SearchPlaygrounds(ctx context.Context, callerUserID string, p 
 	var orderBy string
 	switch strings.ToLower(strings.TrimSpace(p.Type)) {
 	case "new":
-		orderBy = "p.created_at DESC"
+		orderBy = "sub.created_at DESC"
 	case "recent":
-		orderBy = "(CASE WHEN p.updated_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC, (upvotes - downvotes) DESC, p.downloads DESC, p.updated_at DESC"
+		orderBy = "(CASE WHEN sub.updated_at >= NOW() - INTERVAL '7 days' THEN 1 ELSE 0 END) DESC, (sub.upvotes - sub.downvotes) DESC, sub.downloads DESC, sub.updated_at DESC"
 	case "monthly":
-		orderBy = "(CASE WHEN p.updated_at >= NOW() - INTERVAL '30 days' THEN 1 ELSE 0 END) DESC, (upvotes - downvotes) DESC, p.downloads DESC, p.updated_at DESC"
+		orderBy = "(CASE WHEN sub.updated_at >= NOW() - INTERVAL '30 days' THEN 1 ELSE 0 END) DESC, (sub.upvotes - sub.downvotes) DESC, sub.downloads DESC, sub.updated_at DESC"
 	default: // "downloads" / all-time best
-		orderBy = "p.downloads DESC, (upvotes - downvotes) DESC, p.created_at DESC"
+		orderBy = "sub.downloads DESC, (sub.upvotes - sub.downvotes) DESC, sub.created_at DESC"
 	}
 
 	args = append(args, count, offset)
 	query := fmt.Sprintf(`
-SELECT %s
-FROM playgrounds p
-JOIN grounded_users u ON u.id = p.owner_user_id
-WHERE %s
+SELECT * FROM (
+	SELECT %s
+	FROM playgrounds p
+	JOIN grounded_users u ON u.id = p.owner_user_id
+	WHERE %s
+) sub
 ORDER BY %s
 LIMIT $%d OFFSET $%d
 `, playgroundSelectCols, strings.Join(where, " AND "), orderBy, len(args)-1, len(args))
