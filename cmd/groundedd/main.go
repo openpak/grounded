@@ -22,6 +22,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	emit "github.com/openpak/rewards-emit"
 )
 
 type Config struct {
@@ -74,6 +76,7 @@ type server struct {
 	store           Store
 	blobs           *blobStore
 	xbl             XBLVerifier
+	rewards         rewardsSink
 	accountEraseKey string
 	now             func() time.Time
 }
@@ -270,6 +273,11 @@ func main() {
 
 	xbl := newXBLVerifier(cfg.XBLInternalURL, cfg.XBLInternalKey)
 	srv := newServer(store, blobs, xbl, cfg.AccountEraseKey)
+	rw := emit.FromEnv("grounded")
+	if rw.Enabled() {
+		srv.rewards = rw
+		log.Printf("[grounded] rewards event emitter enabled")
+	}
 
 	healthHTTP := &http.Server{
 		Addr:              cfg.HealthAddr,
@@ -308,4 +316,7 @@ func main() {
 	defer cancel()
 	_ = apiHTTP.Shutdown(shutdownCtx)
 	_ = healthHTTP.Shutdown(shutdownCtx)
+	if rw.Enabled() {
+		rw.Close(shutdownCtx)
+	}
 }

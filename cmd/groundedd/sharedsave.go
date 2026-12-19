@@ -181,6 +181,9 @@ func (s *server) handleSharedSave(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
+		if added.ID != "" && added.ID != user.ID {
+			s.emitSharedWorldShared(user.AccountID, req.SaveID, added.ID)
+		}
 		displayName := req.AuthorizeName
 		if strings.TrimSpace(displayName) == "" {
 			displayName = added.Name
@@ -343,7 +346,14 @@ func (s *server) handleSharedStorageUpload(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	_ = s.store.TouchSharedSaveStorage(r.Context(), saveID)
+	firstUpload, ownerAccountID, touchErr := s.store.TouchSharedSaveStorage(r.Context(), saveID)
+	if touchErr == nil && firstUpload {
+		acct := ownerAccountID
+		if acct == "" {
+			acct = user.AccountID
+		}
+		s.emitSharedWorldCreated(acct, saveID)
+	}
 	log.Printf("[grounded][shared] uploaded storage save=%s user=%s files=%d", saveID, user.XUID, len(files))
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }

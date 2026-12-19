@@ -132,6 +132,13 @@ type PlaygroundSearchParams struct {
 	Name        string
 }
 
+// VoteOutcome identifies the rated playground and its owner for Rewards emission.
+type VoteOutcome struct {
+	PlaygroundID   string
+	OwnerUserID    string
+	OwnerAccountID string
+}
+
 type Store interface {
 	Close()
 	Ping(ctx context.Context) error
@@ -152,7 +159,7 @@ type Store interface {
 	DeauthorizeSharedSaveUser(ctx context.Context, saveID, callerUserID, targetXUID string) (SaveUser, SharedSave, error)
 	LeaveSharedSave(ctx context.Context, saveID, callerUserID string) (SharedSave, error)
 	CheckSharedSaveAccess(ctx context.Context, saveID, callerUserID string, requireOwner bool) error
-	TouchSharedSaveStorage(ctx context.Context, saveID string) error
+	TouchSharedSaveStorage(ctx context.Context, saveID string) (firstUpload bool, ownerAccountID string, err error)
 
 	// Community Playgrounds
 	ListPlaygrounds(ctx context.Context, ownerUserID string) ([]Playground, error)
@@ -162,10 +169,10 @@ type Store interface {
 	UpdatePlayground(ctx context.Context, playgroundID, callerUserID, name, description string, genre, playerCount int32) error
 	DeletePlayground(ctx context.Context, playgroundID, callerUserID string) error
 	DeleteOwnedPlaygrounds(ctx context.Context, callerUserID string) ([]string, error)
-	SetPlaygroundStorageVersion(ctx context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) error
+	SetPlaygroundStorageVersion(ctx context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) (firstUpload bool, err error)
 	GetPlaygroundVersions(ctx context.Context, codes []string) ([]PlaygroundVersion, error)
 	SearchPlaygrounds(ctx context.Context, callerUserID string, p PlaygroundSearchParams) ([]Playground, error)
-	VotePlayground(ctx context.Context, code, callerUserID string, score int32) error
+	VotePlayground(ctx context.Context, code, callerUserID string, score int32) (VoteOutcome, error)
 	ReportPlayground(ctx context.Context, code, callerUserID string, reasonID int32) error
 
 	// Account erasure
@@ -1026,9 +1033,25 @@ func (s *pgStore) CheckSharedSaveAccess(ctx context.Context, saveID, callerUserI
 	return nil
 }
 
-func (s *pgStore) TouchSharedSaveStorage(ctx context.Context, saveID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE shared_saves SET has_storage = TRUE, updated_at = $2 WHERE id = $1`, saveID, s.now().UTC())
-	return err
+func (s *pgStore) TouchSharedSaveStorage(ctx context.Context, saveID string) (bool, string, error) {
+	var hadStorage bool
+	var ownerAccountID string
+	err := s.pool.QueryRow(ctx, `
+SELECT s.has_storage, u.account_id
+FROM shared_saves s
+JOIN grounded_users u ON u.id = s.owner_user_id
+WHERE s.id = $1
+`, saveID).Scan(&hadStorage, &ownerAccountID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, "", errNotFound
+		}
+		return false, "", err
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE shared_saves SET has_storage = TRUE, updated_at = $2 WHERE id = $1`, saveID, s.now().UTC()); err != nil {
+		return false, "", err
+	}
+	return !hadStorage, ownerAccountID, nil
 }
 
 // ---------- Playgrounds (PG) ----------
@@ -1228,23 +1251,28 @@ func (s *pgStore) DeleteOwnedPlaygrounds(ctx context.Context, callerUserID strin
 	return ids, rows.Err()
 }
 
-func (s *pgStore) SetPlaygroundStorageVersion(ctx context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) error {
+func (s *pgStore) SetPlaygroundStorageVersion(ctx context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) (bool, error) {
 	var ownerID string
-	if err := s.pool.QueryRow(ctx, `SELECT owner_user_id FROM playgrounds WHERE id = $1`, playgroundID).Scan(&ownerID); err != nil {
+	var hadStorage bool
+	if err := s.pool.QueryRow(ctx, `SELECT owner_user_id, has_storage FROM playgrounds WHERE id = $1`, playgroundID).Scan(&ownerID, &hadStorage); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
+			return false, errNotFound
 		}
-		return err
+		return false, err
 	}
 	if ownerID != callerUserID {
-		return errForbidden
+		return false, errForbidden
 	}
 	if version > 0 {
-		_, err := s.pool.Exec(ctx, `UPDATE playgrounds SET version = $2, has_storage = $3, updated_at = $4 WHERE id = $1`, playgroundID, version, hasStorage, s.now().UTC())
-		return err
+		if _, err := s.pool.Exec(ctx, `UPDATE playgrounds SET version = $2, has_storage = $3, updated_at = $4 WHERE id = $1`, playgroundID, version, hasStorage, s.now().UTC()); err != nil {
+			return false, err
+		}
+		return hasStorage && !hadStorage, nil
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE playgrounds SET has_storage = $2, updated_at = $3 WHERE id = $1`, playgroundID, hasStorage, s.now().UTC())
-	return err
+	if _, err := s.pool.Exec(ctx, `UPDATE playgrounds SET has_storage = $2, updated_at = $3 WHERE id = $1`, playgroundID, hasStorage, s.now().UTC()); err != nil {
+		return false, err
+	}
+	return hasStorage && !hadStorage, nil
 }
 
 func (s *pgStore) GetPlaygroundVersions(ctx context.Context, codes []string) ([]PlaygroundVersion, error) {
@@ -1342,21 +1370,26 @@ LIMIT $%d OFFSET $%d
 	return out, rows.Err()
 }
 
-func (s *pgStore) VotePlayground(ctx context.Context, code, callerUserID string, score int32) error {
+func (s *pgStore) VotePlayground(ctx context.Context, code, callerUserID string, score int32) (VoteOutcome, error) {
 	norm := normalizeCode(code)
 	if norm == "" {
-		return errInvalidInput
+		return VoteOutcome{}, errInvalidInput
 	}
-	var pgID string
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM playgrounds WHERE UPPER(code) = $1 AND hidden = FALSE`, norm).Scan(&pgID); err != nil {
+	var out VoteOutcome
+	if err := s.pool.QueryRow(ctx, `
+SELECT p.id, p.owner_user_id, u.account_id
+FROM playgrounds p
+JOIN grounded_users u ON u.id = p.owner_user_id
+WHERE UPPER(p.code) = $1 AND p.hidden = FALSE
+`, norm).Scan(&out.PlaygroundID, &out.OwnerUserID, &out.OwnerAccountID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
+			return VoteOutcome{}, errNotFound
 		}
-		return err
+		return VoteOutcome{}, err
 	}
 	if score == 0 {
-		_, err := s.pool.Exec(ctx, `DELETE FROM playground_votes WHERE playground_id = $1 AND user_id = $2`, pgID, callerUserID)
-		return err
+		_, err := s.pool.Exec(ctx, `DELETE FROM playground_votes WHERE playground_id = $1 AND user_id = $2`, out.PlaygroundID, callerUserID)
+		return out, err
 	}
 	if score > 0 {
 		score = 1
@@ -1367,8 +1400,8 @@ func (s *pgStore) VotePlayground(ctx context.Context, code, callerUserID string,
 INSERT INTO playground_votes (playground_id, user_id, score, updated_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (playground_id, user_id) DO UPDATE SET score = EXCLUDED.score, updated_at = EXCLUDED.updated_at
-`, pgID, callerUserID, score, s.now().UTC())
-	return err
+`, out.PlaygroundID, callerUserID, score, s.now().UTC())
+	return out, err
 }
 
 func (s *pgStore) ReportPlayground(ctx context.Context, code, callerUserID string, reasonID int32) error {
@@ -1867,14 +1900,21 @@ func (m *memStore) CheckSharedSaveAccess(_ context.Context, saveID, callerUserID
 	return nil
 }
 
-func (m *memStore) TouchSharedSaveStorage(_ context.Context, saveID string) error {
+func (m *memStore) TouchSharedSaveStorage(_ context.Context, saveID string) (bool, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ms, ok := m.shared[saveID]; ok {
-		ms.hasStorage = true
-		ms.updatedAt = m.now().UTC()
+	ms, ok := m.shared[saveID]
+	if !ok {
+		return false, "", errNotFound
 	}
-	return nil
+	first := !ms.hasStorage
+	ms.hasStorage = true
+	ms.updatedAt = m.now().UTC()
+	ownerAcct := ""
+	if u, ok := m.usersByID[ms.ownerUserID]; ok {
+		ownerAcct = u.AccountID
+	}
+	return first, ownerAcct, nil
 }
 
 func (m *memStore) toPlaygroundLocked(mp *memPlayground, callerUserID string) Playground {
@@ -2039,22 +2079,23 @@ func (m *memStore) DeleteOwnedPlaygrounds(_ context.Context, callerUserID string
 	return ids, nil
 }
 
-func (m *memStore) SetPlaygroundStorageVersion(_ context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) error {
+func (m *memStore) SetPlaygroundStorageVersion(_ context.Context, playgroundID, callerUserID string, version int32, hasStorage bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mp, ok := m.playgrounds[playgroundID]
 	if !ok {
-		return errNotFound
+		return false, errNotFound
 	}
 	if mp.ownerUserID != callerUserID {
-		return errForbidden
+		return false, errForbidden
 	}
+	first := hasStorage && !mp.hasStorage
 	if version > 0 {
 		mp.version = version
 	}
 	mp.hasStorage = hasStorage
 	mp.updatedAt = m.now().UTC()
-	return nil
+	return first, nil
 }
 
 func (m *memStore) GetPlaygroundVersions(_ context.Context, codes []string) ([]PlaygroundVersion, error) {
@@ -2145,10 +2186,10 @@ func (m *memStore) SearchPlaygrounds(_ context.Context, callerUserID string, p P
 	return matched[start:end], nil
 }
 
-func (m *memStore) VotePlayground(_ context.Context, code, callerUserID string, score int32) error {
+func (m *memStore) VotePlayground(_ context.Context, code, callerUserID string, score int32) (VoteOutcome, error) {
 	norm := normalizeCode(code)
 	if norm == "" {
-		return errInvalidInput
+		return VoteOutcome{}, errInvalidInput
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2161,10 +2202,18 @@ func (m *memStore) VotePlayground(_ context.Context, code, callerUserID string, 
 			} else {
 				mp.votes[callerUserID] = -1
 			}
-			return nil
+			ownerAcct := ""
+			if u, ok := m.usersByID[mp.ownerUserID]; ok {
+				ownerAcct = u.AccountID
+			}
+			return VoteOutcome{
+				PlaygroundID:   mp.id,
+				OwnerUserID:    mp.ownerUserID,
+				OwnerAccountID: ownerAcct,
+			}, nil
 		}
 	}
-	return errNotFound
+	return VoteOutcome{}, errNotFound
 }
 
 func (m *memStore) ReportPlayground(_ context.Context, code, _ string, reasonID int32) error {

@@ -185,9 +185,13 @@ func (s *server) handlePlaygrounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "code is required")
 			return
 		}
-		if err := s.store.VotePlayground(r.Context(), req.Code, user.ID, req.RatingScore); err != nil {
+		outcome, err := s.store.VotePlayground(r.Context(), req.Code, user.ID, req.RatingScore)
+		if err != nil {
 			writeStoreError(w, err)
 			return
+		}
+		if outcome.OwnerUserID != user.ID && req.RatingScore != 0 {
+			s.emitPlaygroundVoted(user.AccountID, outcome.OwnerAccountID, outcome.PlaygroundID, user.ID, req.RatingScore)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 
@@ -199,7 +203,7 @@ func (s *server) handlePlaygrounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "code is required")
 			return
 		}
-		if err := s.store.VotePlayground(r.Context(), req.Code, user.ID, 0); err != nil {
+		if _, err := s.store.VotePlayground(r.Context(), req.Code, user.ID, 0); err != nil {
 			writeStoreError(w, err)
 			return
 		}
@@ -211,13 +215,17 @@ func (s *server) handlePlaygrounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := s.store.SetPlaygroundStorageVersion(r.Context(), pgID, user.ID, version, true); err != nil {
+		firstUpload, err := s.store.SetPlaygroundStorageVersion(r.Context(), pgID, user.ID, version, true)
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		if err := s.blobs.WriteContainer("playgrounds", pgID, files); err != nil {
 			writeStoreError(w, err)
 			return
+		}
+		if firstUpload {
+			s.emitPlaygroundPublished(user.AccountID, pgID)
 		}
 		log.Printf("[grounded][playgrounds] uploaded storage id=%s version=%d user=%s files=%d", pgID, version, user.XUID, len(files))
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -280,6 +288,9 @@ func (s *server) handlePlaygrounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "playground storage not found")
 			return
 		}
+		if pg.OwnerUserID != user.ID {
+			s.emitPlaygroundDownloaded(user.AccountID, pg.ID, user.ID)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    "ok",
 			"container": makePlaygroundContainer(pg, files),
@@ -291,7 +302,7 @@ func (s *server) handlePlaygrounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "id is required")
 			return
 		}
-		if err := s.store.SetPlaygroundStorageVersion(r.Context(), pgID, user.ID, 0, false); err != nil {
+		if _, err := s.store.SetPlaygroundStorageVersion(r.Context(), pgID, user.ID, 0, false); err != nil {
 			writeStoreError(w, err)
 			return
 		}
